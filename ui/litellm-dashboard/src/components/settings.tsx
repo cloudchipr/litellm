@@ -29,6 +29,7 @@ const { Title, Paragraph } = Typography;
 import FormItem from "antd/es/form/FormItem";
 import AlertingSettings from "./alerting/alerting_settings";
 import CloudZeroCostTracking from "./CloudZeroCostTracking/CloudZeroCostTracking";
+import CloudchiprCostTracking from "./CloudchiprCostTracking/CloudchiprCostTracking";
 import DeleteResourceModal from "./common_components/DeleteResourceModal";
 import {
   deleteCallback,
@@ -570,6 +571,7 @@ const Settings: React.FC<SettingsPageProps> = ({ accessToken, userRole, userID, 
           <TabList variant="line" defaultValue="1">
             <Tab value="1">Logging Callbacks</Tab>
             <Tab value="2">CloudZero Cost Tracking</Tab>
+            <Tab value="cloudchipr">Cloudchipr Cost Tracking</Tab>
             <Tab value="2">Alerting Types</Tab>
             <Tab value="3">Alerting Settings</Tab>
             <Tab value="4">Email Alerts</Tab>
@@ -598,6 +600,11 @@ const Settings: React.FC<SettingsPageProps> = ({ accessToken, userRole, userID, 
             <TabPanel>
               <div className="p-8">
                 <CloudZeroCostTracking />
+              </div>
+            </TabPanel>
+            <TabPanel>
+              <div className="p-8">
+                <CloudchiprCostTracking />
               </div>
             </TabPanel>
             <TabPanel>

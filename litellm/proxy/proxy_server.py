@@ -477,6 +477,9 @@ from litellm.proxy.search_endpoints.endpoints import router as search_router
 from litellm.proxy.search_endpoints.search_tool_management import (
     router as search_tool_management_router,
 )
+from litellm.proxy.spend_tracking.cloudchipr_endpoints import (
+    router as cloudchipr_router,
+)
 from litellm.proxy.spend_tracking.cloudzero_endpoints import router as cloudzero_router
 from litellm.proxy.spend_tracking.spend_management_endpoints import (
     router as spend_management_router,
@@ -6578,6 +6581,19 @@ class ProxyStartupEvent:
 
         if await is_cloudzero_setup():
             await CloudZeroLogger.init_cloudzero_background_job(scheduler=scheduler)
+
+        ########################################################
+        # Cloudchipr Background Job
+        ########################################################
+        from litellm.integrations.cloudchipr.cloudchipr import CloudchiprLogger
+        from litellm.proxy.spend_tracking.cloudchipr_endpoints import (
+            is_cloudchipr_setup,
+        )
+
+        if await is_cloudchipr_setup():
+            await CloudchiprLogger.init_cloudchipr_background_job(
+                scheduler=scheduler
+            )
 
         ########################################################
         # Focus Background Job
@@ -13964,6 +13980,7 @@ app.include_router(project_router)
 app.include_router(customer_router)
 app.include_router(spend_management_router)
 app.include_router(cloudzero_router)
+app.include_router(cloudchipr_router)
 app.include_router(vantage_router)
 app.include_router(caching_router)
 app.include_router(analytics_router)

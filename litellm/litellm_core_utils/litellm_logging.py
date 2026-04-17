@@ -3978,6 +3978,15 @@ def _init_custom_logger_compatible_class(  # noqa: PLR0915
             cloudzero_logger = CloudZeroLogger()
             _in_memory_loggers.append(cloudzero_logger)
             return cloudzero_logger  # type: ignore
+        elif logging_integration == "cloudchipr":
+            from litellm.integrations.cloudchipr.cloudchipr import CloudchiprLogger
+
+            for callback in _in_memory_loggers:
+                if isinstance(callback, CloudchiprLogger):
+                    return callback  # type: ignore
+            cloudchipr_logger = CloudchiprLogger()
+            _in_memory_loggers.append(cloudchipr_logger)
+            return cloudchipr_logger  # type: ignore
         elif logging_integration == "focus":
             from litellm.integrations.focus.focus_logger import FocusLogger
 
@@ -4361,6 +4370,12 @@ def get_custom_logger_compatible_class(  # noqa: PLR0915
 
             for callback in _in_memory_loggers:
                 if isinstance(callback, CloudZeroLogger):
+                    return callback
+        elif logging_integration == "cloudchipr":
+            from litellm.integrations.cloudchipr.cloudchipr import CloudchiprLogger
+
+            for callback in _in_memory_loggers:
+                if isinstance(callback, CloudchiprLogger):
                     return callback
         elif logging_integration == "focus":
             from litellm.integrations.focus.focus_logger import FocusLogger

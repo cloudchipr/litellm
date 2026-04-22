@@ -36,8 +36,10 @@ class CloudchiprStreamer:
         else:
             self.user_timezone = timezone.utc
 
-    def send_batched(self, data: pl.DataFrame, operation: str = "replace_hourly") -> None:
-        """Send usage data in daily batches to Cloudchipr API."""
+    async def send_batched(
+        self, data: pl.DataFrame, operation: str = "replace_hourly"
+    ) -> None:
+        """Send usage data in daily batches to Cloudchipr API (async)."""
         if data.is_empty():
             verbose_logger.debug("Cloudchipr: No data to send")
             return
@@ -55,8 +57,9 @@ class CloudchiprStreamer:
             operation,
         )
 
-        for batch_date, batch_data in daily_batches.items():
-            self._send_daily_batch(batch_date, batch_data, operation)
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            for batch_date, batch_data in daily_batches.items():
+                await self._send_daily_batch(client, batch_date, batch_data, operation)
 
     def _group_by_date(self, data: pl.DataFrame) -> dict[str, pl.DataFrame]:
         """Group data by date, converting to UTC and validating dates."""
@@ -109,7 +112,13 @@ class CloudchiprStreamer:
         except ValueError as e:
             raise ValueError(f"Could not parse timestamp '{timestamp_str}': {e}")
 
-    def _send_daily_batch(self, batch_date: str, batch_data: pl.DataFrame, operation: str) -> None:
+    async def _send_daily_batch(
+        self,
+        client: httpx.AsyncClient,
+        batch_date: str,
+        batch_data: pl.DataFrame,
+        operation: str,
+    ) -> None:
         """Send a single daily batch to Cloudchipr API."""
         if batch_data.is_empty():
             return
@@ -124,21 +133,20 @@ class CloudchiprStreamer:
         payload = self._prepare_batch_payload(batch_date, batch_data, operation)
 
         try:
-            with httpx.Client(timeout=30.0) as client:
-                verbose_logger.debug(
-                    "Cloudchipr: Sending batch for %s (%d records)",
-                    batch_date,
-                    len(batch_data),
-                )
+            verbose_logger.debug(
+                "Cloudchipr: Sending batch for %s (%d records)",
+                batch_date,
+                len(batch_data),
+            )
 
-                response = client.post(url, headers=headers, json=payload)
-                response.raise_for_status()
+            response = await client.post(url, headers=headers, json=payload)
+            response.raise_for_status()
 
-                verbose_logger.debug(
-                    "Cloudchipr: Successfully sent batch for %s (%d records)",
-                    batch_date,
-                    len(batch_data),
-                )
+            verbose_logger.debug(
+                "Cloudchipr: Successfully sent batch for %s (%d records)",
+                batch_date,
+                len(batch_data),
+            )
 
         except httpx.RequestError as e:
             verbose_logger.error("Cloudchipr: Network error sending batch for %s: %s", batch_date, e)

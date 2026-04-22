@@ -570,11 +570,11 @@ const Settings: React.FC<SettingsPageProps> = ({ accessToken, userRole, userID, 
         <TabGroup>
           <TabList variant="line" defaultValue="1">
             <Tab value="1">Logging Callbacks</Tab>
-            <Tab value="2">CloudZero Cost Tracking</Tab>
-            <Tab value="cloudchipr">Cloudchipr Cost Tracking</Tab>
-            <Tab value="2">Alerting Types</Tab>
-            <Tab value="3">Alerting Settings</Tab>
-            <Tab value="4">Email Alerts</Tab>
+            <Tab value="2">Cloudchipr Cost Tracking</Tab>
+            <Tab value="3">CloudZero Cost Tracking</Tab>
+            <Tab value="4">Alerting Types</Tab>
+            <Tab value="5">Alerting Settings</Tab>
+            <Tab value="6">Email Alerts</Tab>
           </TabList>
           <TabPanels>
             <TabPanel>
@@ -599,12 +599,12 @@ const Settings: React.FC<SettingsPageProps> = ({ accessToken, userRole, userID, 
             </TabPanel>
             <TabPanel>
               <div className="p-8">
-                <CloudZeroCostTracking />
+                <CloudchiprCostTracking />
               </div>
             </TabPanel>
             <TabPanel>
               <div className="p-8">
-                <CloudchiprCostTracking />
+                <CloudZeroCostTracking />
               </div>
             </TabPanel>
             <TabPanel>

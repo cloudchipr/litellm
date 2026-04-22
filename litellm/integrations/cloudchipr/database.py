@@ -24,8 +24,18 @@ class LiteLLMDatabase:
         limit: Optional[int] = None,
         start_time_utc: Optional[datetime] = None,
         end_time_utc: Optional[datetime] = None,
+        usage_date: Optional[str] = None,
     ) -> pl.DataFrame:
-        """Retrieve usage data from LiteLLM daily user spend table."""
+        """
+        Retrieve usage data from LiteLLM daily user spend table.
+
+        ``start_time_utc`` / ``end_time_utc`` filter on ``dus.updated_at`` —
+        the right choice for the scheduled "what changed recently" export.
+
+        ``usage_date`` (YYYY-MM-DD) filters on ``dus.date`` — the right
+        choice for historical backfill where we want rows for a specific UTC
+        usage day regardless of when they were last mutated.
+        """
         client = self._ensure_prisma_client()
 
         # Query to get user spend data with team information. Use parameter binding to
@@ -59,12 +69,14 @@ class LiteLLMDatabase:
         LEFT JOIN "LiteLLM_UserTable" ut ON dus.user_id = ut.user_id
         WHERE ($1::timestamptz IS NULL OR dus.updated_at >= $1::timestamptz)
           AND ($2::timestamptz IS NULL OR dus.updated_at <= $2::timestamptz)
+          AND ($3::text IS NULL OR dus.date = $3::text)
         ORDER BY dus.date DESC, dus.created_at DESC
         """
 
         params: List[Any] = [
             start_time_utc,
             end_time_utc,
+            usage_date,
         ]
 
         if limit is not None:
@@ -72,7 +84,7 @@ class LiteLLMDatabase:
                 params.append(int(limit))
             except (TypeError, ValueError):
                 raise ValueError("limit must be an integer")
-            query += " LIMIT $3"
+            query += " LIMIT $4"
 
         try:
             db_response = await client.db.query_raw(query, *params)

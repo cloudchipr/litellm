@@ -2,7 +2,7 @@
 Cloudchipr endpoint types for LiteLLM Proxy
 """
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, Field
@@ -82,3 +82,55 @@ class CloudchiprSettingsUpdate(BaseModel):
         None, description="New Cloudchipr connection ID for data submission"
     )
     timezone: Optional[str] = Field(None, description="New timezone for date handling")
+
+
+class CloudchiprBackfillRequest(BaseModel):
+    """Request model for Cloudchipr backfill operations"""
+
+    start_date: Optional[date] = Field(
+        None,
+        description=(
+            "Inclusive start date (YYYY-MM-DD) in UTC. Defaults to the day after "
+            "last_backfill_through_date, or the earliest available daily-spend date "
+            "if no previous backfill has completed."
+        ),
+    )
+    end_date: Optional[date] = Field(
+        None,
+        description="Inclusive end date (YYYY-MM-DD) in UTC. Defaults to today.",
+    )
+
+
+class CloudchiprBackfillStartResponse(BaseModel):
+    """Response model for kicking off a backfill job"""
+
+    message: str
+    job_id: str
+    already_running: bool = False
+
+
+class CloudchiprBackfillError(BaseModel):
+    """A per-day error captured during a backfill run"""
+
+    date: str
+    error: str
+
+
+class CloudchiprBackfillStatus(BaseModel):
+    """Runtime + persisted status of the backfill pipeline"""
+
+    status: str = Field(
+        "idle",
+        description="idle | running | completed | failed",
+    )
+    job_id: Optional[str] = None
+    start_date: Optional[str] = None
+    end_date: Optional[str] = None
+    current_date: Optional[str] = None
+    total_days: int = 0
+    days_done: int = 0
+    started_at: Optional[str] = None
+    completed_at: Optional[str] = None
+    errors: List[CloudchiprBackfillError] = Field(default_factory=list)
+    last_backfill_completed_at: Optional[str] = None
+    last_backfill_through_date: Optional[str] = None

@@ -1,4 +1,6 @@
 import json
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 
@@ -11,6 +13,9 @@ from litellm.proxy.common_utils.encrypt_decrypt_utils import (
     encrypt_value_helper,
 )
 from litellm.types.proxy.cloudchipr_endpoints import (
+    CloudchiprBackfillRequest,
+    CloudchiprBackfillStartResponse,
+    CloudchiprBackfillStatus,
     CloudchiprExportRequest,
     CloudchiprExportResponse,
     CloudchiprInitRequest,
@@ -104,6 +109,79 @@ async def _get_cloudchipr_settings():
         settings["api_key"] = decrypted_api_key
 
     return settings
+
+
+async def _get_cloudchipr_state() -> Dict[str, Any]:
+    """
+    Retrieve the cloudchipr_state row (runtime state persisted across restarts:
+    last backfill completion, etc.). Returns an empty dict if not present.
+    """
+    from litellm.proxy.proxy_server import prisma_client
+
+    if prisma_client is None:
+        raise HTTPException(
+            status_code=500,
+            detail={"error": CommonProxyErrors.db_not_connected_error.value},
+        )
+
+    row = await prisma_client.db.litellm_config.find_first(
+        where={"param_name": "cloudchipr_state"}
+    )
+    if row is None or row.param_value is None:
+        return {}
+
+    if isinstance(row.param_value, dict):
+        return dict(row.param_value)
+    if isinstance(row.param_value, str):
+        try:
+            return json.loads(row.param_value)
+        except json.JSONDecodeError:
+            return {}
+    return dict(row.param_value)
+
+
+async def _set_cloudchipr_state(state: Dict[str, Any]) -> None:
+    """Upsert the cloudchipr_state row with the given dict."""
+    from litellm.proxy.proxy_server import prisma_client
+
+    if prisma_client is None:
+        raise HTTPException(
+            status_code=500,
+            detail={"error": CommonProxyErrors.db_not_connected_error.value},
+        )
+
+    await prisma_client.db.litellm_config.upsert(
+        where={"param_name": "cloudchipr_state"},
+        data={
+            "create": {
+                "param_name": "cloudchipr_state",
+                "param_value": json.dumps(state),
+            },
+            "update": {"param_value": json.dumps(state)},
+        },
+    )
+
+
+async def _get_earliest_daily_spend_date() -> Optional[date]:
+    """
+    Return the earliest ``date`` value in ``LiteLLM_DailyUserSpend`` as a
+    ``datetime.date``, or ``None`` if the table is empty.
+    """
+    from litellm.proxy.proxy_server import prisma_client
+
+    if prisma_client is None:
+        return None
+
+    row = await prisma_client.db.litellm_dailyuserspend.find_first(
+        order={"date": "asc"},
+    )
+    if row is None or not row.date:
+        return None
+
+    try:
+        return datetime.strptime(row.date, "%Y-%m-%d").date()
+    except ValueError:
+        return None
 
 
 @router.get(
@@ -220,6 +298,8 @@ async def update_cloudchipr_settings(
             timezone=updated_timezone,
         )
 
+        await _register_cloudchipr_logger_and_schedule()
+
         verbose_proxy_logger.info("Cloudchipr settings updated successfully")
 
         return CloudchiprInitResponse(
@@ -241,6 +321,68 @@ async def update_cloudchipr_settings(
             status_code=500,
             detail={"error": f"Failed to update Cloudchipr settings: {str(e)}"},
         )
+
+
+async def _register_cloudchipr_logger_and_schedule() -> None:
+    """
+    Instantiate a CloudchiprLogger from the current DB settings, register it as a
+    callback (replacing any prior instance so credential updates take effect), and
+    (re)schedule the background export job on the module-level proxy scheduler.
+
+    Called after settings are written so scheduled exports start working without
+    a proxy restart.
+    """
+    import litellm
+    from litellm.integrations.cloudchipr.cloudchipr import CloudchiprLogger
+    from litellm.proxy import proxy_server
+
+    settings = await _get_cloudchipr_settings()
+    if not settings:
+        return
+
+    litellm.logging_callback_manager.remove_callbacks_by_type(
+        litellm.callbacks, CloudchiprLogger
+    )
+    cloudchipr_logger = CloudchiprLogger(
+        api_key=settings.get("api_key"),
+        connection_id=settings.get("connection_id"),
+        timezone=settings.get("timezone"),
+    )
+    litellm.logging_callback_manager.add_litellm_callback(cloudchipr_logger)
+
+    if proxy_server.scheduler is not None:
+        await CloudchiprLogger.init_cloudchipr_background_job(
+            scheduler=proxy_server.scheduler
+        )
+
+
+async def _unregister_cloudchipr_logger_and_unschedule() -> None:
+    """
+    Remove the CloudchiprLogger from callbacks and unschedule the background
+    export job. Safe to call if the callback/job is not registered.
+
+    Leaves the logger in place if Cloudchipr is still configured via
+    config.yaml/env vars — that path re-registers the callback on next startup.
+    """
+    import litellm
+    from apscheduler.jobstores.base import JobLookupError
+
+    from litellm.constants import CLOUDCHIPR_EXPORT_USAGE_DATA_JOB_NAME
+    from litellm.integrations.cloudchipr.cloudchipr import CloudchiprLogger
+    from litellm.proxy import proxy_server
+
+    if is_cloudchipr_setup_in_config():
+        return
+
+    litellm.logging_callback_manager.remove_callbacks_by_type(
+        litellm.callbacks, CloudchiprLogger
+    )
+
+    if proxy_server.scheduler is not None:
+        try:
+            proxy_server.scheduler.remove_job(CLOUDCHIPR_EXPORT_USAGE_DATA_JOB_NAME)
+        except JobLookupError:
+            pass
 
 
 async def is_cloudchipr_setup_in_db() -> bool:
@@ -337,6 +479,8 @@ async def init_cloudchipr_settings(
             connection_id=request.connection_id,
             timezone=request.timezone,
         )
+
+        await _register_cloudchipr_logger_and_schedule()
 
         verbose_proxy_logger.info("Cloudchipr settings initialized successfully")
 
@@ -517,6 +661,8 @@ async def delete_cloudchipr_settings(
             where={"param_name": "cloudchipr_settings"}
         )
 
+        await _unregister_cloudchipr_logger_and_unschedule()
+
         verbose_proxy_logger.info("Cloudchipr settings deleted successfully")
 
         return CloudchiprInitResponse(
@@ -531,3 +677,139 @@ async def delete_cloudchipr_settings(
             status_code=500,
             detail={"error": f"Failed to delete Cloudchipr settings: {str(e)}"},
         )
+
+
+@router.post(
+    "/cloudchipr/backfill",
+    tags=["Cloudchipr"],
+    dependencies=[Depends(user_api_key_auth)],
+    response_model=CloudchiprBackfillStartResponse,
+    status_code=202,
+)
+async def start_cloudchipr_backfill(
+    request: CloudchiprBackfillRequest,
+    user_api_key_dict: UserAPIKeyAuth = Depends(user_api_key_auth),
+):
+    """
+    Kick off a one-day-at-a-time historical backfill.
+
+    Resolves the date range as follows:
+    - ``end_date`` defaults to today (UTC).
+    - ``start_date`` defaults to ``last_backfill_through_date + 1`` (if a
+      previous backfill completed), or to the earliest ``date`` in
+      ``LiteLLM_DailyUserSpend``.
+
+    Validates ``start_date <= end_date`` and that Cloudchipr is configured.
+
+    Only one backfill runs at a time per pod; if one is already running, the
+    existing ``job_id`` is returned with ``already_running=true``.
+
+    Only admin users can start a backfill.
+    """
+    from litellm.integrations.cloudchipr import backfill as cloudchipr_backfill
+
+    if user_api_key_dict.user_role != LitellmUserRoles.PROXY_ADMIN:
+        raise HTTPException(
+            status_code=403,
+            detail={"error": CommonProxyErrors.not_allowed_access.value},
+        )
+
+    if not await is_cloudchipr_setup():
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error": (
+                    "Cloudchipr is not configured. Save settings via "
+                    "/cloudchipr/init before running a backfill."
+                )
+            },
+        )
+
+    end_date = request.end_date or datetime.now(timezone.utc).date()
+    start_date = request.start_date
+    if start_date is None:
+        persisted = await _get_cloudchipr_state()
+        last_through = persisted.get("last_backfill_through_date")
+        if last_through:
+            try:
+                start_date = (
+                    datetime.strptime(last_through, "%Y-%m-%d").date()
+                    + timedelta(days=1)
+                )
+            except ValueError:
+                start_date = None
+        if start_date is None:
+            start_date = await _get_earliest_daily_spend_date()
+    if start_date is None:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error": (
+                    "No start_date supplied and no daily-spend rows exist to "
+                    "infer one. Specify start_date explicitly."
+                )
+            },
+        )
+
+    if start_date > end_date:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error": (
+                    f"start_date ({start_date}) must be on or before "
+                    f"end_date ({end_date})."
+                )
+            },
+        )
+
+    result = cloudchipr_backfill.start_backfill(start_date, end_date)
+    if result["already_running"]:
+        return CloudchiprBackfillStartResponse(
+            message="Cloudchipr backfill already running",
+            job_id=result["job_id"],
+            already_running=True,
+        )
+
+    verbose_proxy_logger.info(
+        "Cloudchipr backfill started: job_id=%s range=%s → %s",
+        result["job_id"],
+        start_date.isoformat(),
+        end_date.isoformat(),
+    )
+    return CloudchiprBackfillStartResponse(
+        message="Cloudchipr backfill started",
+        job_id=result["job_id"],
+        already_running=False,
+    )
+
+
+@router.get(
+    "/cloudchipr/backfill/status",
+    tags=["Cloudchipr"],
+    dependencies=[Depends(user_api_key_auth)],
+    response_model=CloudchiprBackfillStatus,
+)
+async def get_cloudchipr_backfill_status(
+    user_api_key_dict: UserAPIKeyAuth = Depends(user_api_key_auth),
+):
+    """
+    Return the current backfill status plus persisted "last completed" state.
+
+    Only admin users can view the backfill status.
+    """
+    from litellm.integrations.cloudchipr import backfill as cloudchipr_backfill
+
+    if user_api_key_dict.user_role != LitellmUserRoles.PROXY_ADMIN:
+        raise HTTPException(
+            status_code=403,
+            detail={"error": CommonProxyErrors.not_allowed_access.value},
+        )
+
+    runtime = cloudchipr_backfill.get_status()
+    persisted = await _get_cloudchipr_state()
+
+    return CloudchiprBackfillStatus(
+        **runtime,
+        last_backfill_completed_at=persisted.get("last_backfill_completed_at"),
+        last_backfill_through_date=persisted.get("last_backfill_through_date"),
+    )

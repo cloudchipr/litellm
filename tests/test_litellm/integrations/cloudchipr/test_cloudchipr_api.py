@@ -2,7 +2,7 @@ import os
 import sys
 import zoneinfo
 from datetime import datetime, timezone
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import polars as pl
 import pytest
@@ -37,12 +37,15 @@ class TestCloudchiprStreamer:
 
         assert streamer.user_timezone == zoneinfo.ZoneInfo("America/New_York")
 
-    def test_send_batched_with_valid_data(self):
+    @pytest.mark.asyncio
+    async def test_send_batched_with_valid_data(self):
         """Test send_batched method with valid data."""
         streamer = CloudchiprStreamer("test-key", "test-connection")
         with (
             patch.object(streamer, "_group_by_date") as mock_group,
-            patch.object(streamer, "_send_daily_batch") as mock_send,
+            patch.object(
+                streamer, "_send_daily_batch", new_callable=AsyncMock
+            ) as mock_send,
         ):
             mock_group.return_value = {
                 "2025-01-19": pl.DataFrame({"test": ["data1"]}),
@@ -50,7 +53,7 @@ class TestCloudchiprStreamer:
             }
 
             data = pl.DataFrame({"test": ["data"]})
-            streamer.send_batched(data, "replace_hourly")
+            await streamer.send_batched(data, "replace_hourly")
 
             assert mock_send.call_count == 2
 

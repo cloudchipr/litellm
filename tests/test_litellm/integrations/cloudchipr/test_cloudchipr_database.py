@@ -30,8 +30,24 @@ async def test_get_usage_data_parameterized(monkeypatch: pytest.MonkeyPatch):
     query_text, *params = query_mock.await_args.args
     assert "dus.updated_at >= $1::timestamptz" in query_text
     assert "dus.updated_at <= $2::timestamptz" in query_text
-    assert "LIMIT $3" in query_text
-    assert params == [start, end, 10]
+    assert "dus.date = $3::text" in query_text
+    assert "LIMIT $4" in query_text
+    assert params == [start, end, None, 10]
+
+
+@pytest.mark.asyncio
+async def test_get_usage_data_filters_by_usage_date(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """usage_date should filter on dus.date as $3 with no LIMIT clause."""
+    db, query_mock = _setup_db(monkeypatch, [])
+
+    await db.get_usage_data(usage_date="2026-04-18")
+
+    query_text, *params = query_mock.await_args.args
+    assert "dus.date = $3::text" in query_text
+    assert "LIMIT" not in query_text
+    assert params == [None, None, "2026-04-18"]
 
 
 @pytest.mark.asyncio
@@ -44,8 +60,8 @@ async def test_get_usage_data_handles_missing_filters(
     await db.get_usage_data()
 
     query_text, *params = query_mock.await_args.args
-    assert "LIMIT $3" not in query_text
-    assert params == [None, None]
+    assert "LIMIT" not in query_text
+    assert params == [None, None, None]
 
 
 @pytest.mark.asyncio

@@ -1,3 +1,4 @@
+import asyncio
 import os
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, List, Optional, cast
@@ -57,6 +58,8 @@ class CloudchiprLogger(CustomLogger):
 
         pod_lock_manager = proxy_logging_obj.db_spend_update_writer.pod_lock_manager
 
+        verbose_logger.info("Cloudchipr: scheduled export job fired")
+
         if pod_lock_manager and pod_lock_manager.redis_cache:
             if await pod_lock_manager.acquire_lock(
                 cronjob_id=CLOUDCHIPR_EXPORT_USAGE_DATA_JOB_NAME
@@ -67,6 +70,10 @@ class CloudchiprLogger(CustomLogger):
                     await pod_lock_manager.release_lock(
                         cronjob_id=CLOUDCHIPR_EXPORT_USAGE_DATA_JOB_NAME
                     )
+            else:
+                verbose_logger.info(
+                    "Cloudchipr: skipping scheduled export — pod lock held by another pod"
+                )
         else:
             await self._hourly_usage_data_export()
 
@@ -98,6 +105,7 @@ class CloudchiprLogger(CustomLogger):
         operation: str = "replace_hourly",
         start_time_utc: Optional[datetime] = None,
         end_time_utc: Optional[datetime] = None,
+        usage_date: Optional[str] = None,
     ):
         """
         Exports the usage data to Cloudchipr.
@@ -109,6 +117,10 @@ class CloudchiprLogger(CustomLogger):
         Args:
             limit: Optional limit on number of records to export
             operation: Operation type ("replace_hourly" or "sum")
+            start_time_utc / end_time_utc: filter rows by ``dus.updated_at``
+                (used by the rolling scheduled export).
+            usage_date: YYYY-MM-DD; filter rows by ``dus.date`` for a specific
+                UTC usage day (used by the historical backfill).
         """
         from litellm.integrations.cloudchipr.cloudchipr_api import CloudchiprStreamer
         from litellm.integrations.cloudchipr.database import LiteLLMDatabase
@@ -125,11 +137,18 @@ class CloudchiprLogger(CustomLogger):
             database = LiteLLMDatabase()
             verbose_logger.debug("Cloudchipr Logger: Loading usage data from database")
             data = await database.get_usage_data(
-                limit=limit, start_time_utc=start_time_utc, end_time_utc=end_time_utc
+                limit=limit,
+                start_time_utc=start_time_utc,
+                end_time_utc=end_time_utc,
+                usage_date=usage_date,
             )
 
             if data.is_empty():
-                verbose_logger.debug("Cloudchipr Logger: No usage data found to export")
+                verbose_logger.info(
+                    "Cloudchipr Logger: no rows in DB window [%s, %s] — skipping export",
+                    start_time_utc,
+                    end_time_utc,
+                )
                 return
 
             verbose_logger.debug("Cloudchipr Logger: Processing %d records", len(data))
@@ -153,7 +172,7 @@ class CloudchiprLogger(CustomLogger):
                 "Cloudchipr Logger: Transmitting %d records to Cloudchipr",
                 len(transformed_data),
             )
-            streamer.send_batched(transformed_data, operation=operation)
+            await streamer.send_batched(transformed_data, operation=operation)
 
             verbose_logger.debug(
                 "Cloudchipr Logger: Successfully exported %d records to Cloudchipr",
@@ -166,18 +185,23 @@ class CloudchiprLogger(CustomLogger):
             )
             raise
 
-    async def dry_run_export_usage_data(self, limit: Optional[int] = 10000):
+    async def dry_run_export_usage_data(self, limit: Optional[int] = None):
         """
         Returns the data that would be exported to Cloudchipr without actually sending it.
 
         Args:
-            limit: Limit number of records to display (default: 10000)
+            limit: Limit number of records to display. Treats ``None`` as the
+                documented default of 10000 so admin UI callers that forward an
+                absent request field cannot trigger an unbounded DB read.
 
         Returns:
             dict: Contains usage_data, transformed_data, and summary statistics
         """
         from litellm.integrations.cloudchipr.database import LiteLLMDatabase
         from litellm.integrations.cloudchipr.transform import CloudchiprTransformer
+
+        if limit is None:
+            limit = 10000
 
         try:
             verbose_logger.debug("Cloudchipr Logger: Starting dry run export")
@@ -284,7 +308,10 @@ class CloudchiprLogger(CustomLogger):
 
         Starts the background job that exports the usage data to Cloudchipr every hour.
         """
-        from litellm.constants import CLOUDCHIPR_EXPORT_INTERVAL_MINUTES
+        from litellm.constants import (
+            CLOUDCHIPR_EXPORT_INTERVAL_MINUTES,
+            CLOUDCHIPR_EXPORT_USAGE_DATA_JOB_NAME,
+        )
         from litellm.integrations.custom_logger import CustomLogger
 
         cloudchipr_loggers: List[CustomLogger] = (
@@ -292,15 +319,30 @@ class CloudchiprLogger(CustomLogger):
                 callback_type=CloudchiprLogger
             )
         )
-        verbose_logger.debug("found %s cloudchipr loggers", len(cloudchipr_loggers))
+        verbose_logger.info(
+            "Cloudchipr: found %s registered logger(s)", len(cloudchipr_loggers)
+        )
         if len(cloudchipr_loggers) > 0:
             cloudchipr_logger = cast(CloudchiprLogger, cloudchipr_loggers[0])
-            verbose_logger.debug(
-                "Initializing Cloudchipr export as a cron job executing every %s minutes",
+            verbose_logger.info(
+                "Cloudchipr: scheduling export cron job every %s minutes (id=%s)",
                 CLOUDCHIPR_EXPORT_INTERVAL_MINUTES,
+                CLOUDCHIPR_EXPORT_USAGE_DATA_JOB_NAME,
             )
             scheduler.add_job(
                 cloudchipr_logger.initialize_cloudchipr_export_job,
                 "interval",
                 minutes=CLOUDCHIPR_EXPORT_INTERVAL_MINUTES,
+                id=CLOUDCHIPR_EXPORT_USAGE_DATA_JOB_NAME,
+                replace_existing=True,
+            )
+            verbose_logger.info(
+                "Cloudchipr: triggering immediate export so pipeline is exercised "
+                "without waiting for the first scheduled interval"
+            )
+            asyncio.create_task(cloudchipr_logger.initialize_cloudchipr_export_job())
+        else:
+            verbose_logger.warning(
+                "Cloudchipr: no CloudchiprLogger registered — scheduled export will not run. "
+                "Configure via /cloudchipr/init or add 'cloudchipr' to litellm.callbacks."
             )
